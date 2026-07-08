@@ -419,7 +419,21 @@ def _add_workflow_group(subparsers: Any) -> None:
     add_argument(submit_parser, "workflow_name", required=True, help="Workflow name.")
     add_argument(submit_parser, "input_json", required=True, help="Input JSON file path.")
     add_argument(submit_parser, "data_model_name", required=False, default="dm", help="Generated data model name.")
-    add_bool_argument(submit_parser, "call_caching", default=False, help_text="Enable call caching.")
+    submit_parser.add_argument(
+        "--call-caching",
+        "--call_caching",
+        dest="call_caching",
+        action="store_true",
+        default=True,
+        help=argparse.SUPPRESS,
+    )
+    submit_parser.add_argument(
+        "--no-call-caching",
+        "--no_call_caching",
+        dest="call_caching",
+        action="store_false",
+        help="Disable call caching.",
+    )
     add_argument(
         submit_parser,
         "submission_desc",

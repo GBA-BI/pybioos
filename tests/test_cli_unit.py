@@ -992,6 +992,59 @@ class TestCliRootAndAuth(unittest.TestCase):
         self.assertEqual(exit_code, 0)
         mocked.assert_called_once()
 
+    def test_root_workflow_submit_call_caching_defaults_to_true(self):
+        parser = cli_main.build_parser()
+        args = parser.parse_args(
+            [
+                "workflow",
+                "submit",
+                "--workspace-name",
+                "ws",
+                "--workflow-name",
+                "wf",
+                "--input-json",
+                "inputs.json",
+            ]
+        )
+        self.assertTrue(args.call_caching)
+
+        args = parser.parse_args(
+            [
+                "workflow",
+                "submit",
+                "--workspace-name",
+                "ws",
+                "--workflow-name",
+                "wf",
+                "--input-json",
+                "inputs.json",
+                "--no-call-caching",
+            ]
+        )
+        self.assertFalse(args.call_caching)
+
+        args = parser.parse_args(
+            [
+                "workflow",
+                "submit",
+                "--workspace-name",
+                "ws",
+                "--workflow-name",
+                "wf",
+                "--input-json",
+                "inputs.json",
+                "--call-caching",
+            ]
+        )
+        self.assertTrue(args.call_caching)
+
+        command_action = next(action for action in parser._actions if action.dest == "command")
+        workflow_parser = command_action.choices["workflow"]
+        workflow_action = next(action for action in workflow_parser._actions if action.dest == "workflow_command")
+        submit_help = workflow_action.choices["submit"].format_help()
+        self.assertIn("--no-call-caching", submit_help)
+        self.assertNotIn("--call-caching", submit_help)
+
     def test_root_workflow_validate_is_not_registered(self):
         parser = cli_main.build_parser()
         command_action = next(action for action in parser._actions if action.dest == "command")
@@ -1097,6 +1150,43 @@ class TestCliRootAndAuth(unittest.TestCase):
 
         login_mock.assert_called_once()
         self.assertIn("Submission ID: sub1", result)
+
+    def test_legacy_workflow_submit_call_caching_defaults_to_true(self):
+        parser = bioos_workflow.build_parser()
+        args = parser.parse_args(
+            ["--workspace_name", "ws", "--workflow_name", "wf", "--input_json", "inputs.json"]
+        )
+        self.assertTrue(args.call_caching)
+
+        args = parser.parse_args(
+            [
+                "--workspace_name",
+                "ws",
+                "--workflow_name",
+                "wf",
+                "--input_json",
+                "inputs.json",
+                "--no_call_caching",
+            ]
+        )
+        self.assertFalse(args.call_caching)
+
+        args = parser.parse_args(
+            [
+                "--workspace_name",
+                "ws",
+                "--workflow_name",
+                "wf",
+                "--input_json",
+                "inputs.json",
+                "--call_caching",
+            ]
+        )
+        self.assertTrue(args.call_caching)
+
+        legacy_help = parser.format_help()
+        self.assertIn("--no_call_caching", legacy_help)
+        self.assertNotIn("--call_caching", legacy_help)
 
     def test_preprocess2_uses_workspace_upload_helper(self):
         with tempfile.TemporaryDirectory() as tmpdir:

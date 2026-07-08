@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 from urllib.parse import parse_qs, urlparse
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, PropertyMock, patch
 
 from requests.exceptions import SSLError
 
@@ -13,8 +13,9 @@ from bioos.internal.tos import TOSHandler
 from bioos.errors import ParameterError
 from bioos.resource.files import FileResource
 from bioos.resource.usage import UsageResource
-from bioos.resource.workflows import Run, WorkflowResource
+from bioos.resource.workflows import Run, Workflow, WorkflowResource
 from bioos.resource.workspaces import Workspace
+from bioos.service import api as service_api
 from bioos.service.BioOsService import BioOsService
 from network import config as repository_internal
 from network.auth import RepositoryPassportProvider, passport_token_subject
@@ -196,6 +197,74 @@ class TestOpsHelpers(unittest.TestCase):
                 "FilePath": "workflow/main.wdl",
                 "Top": {"RequestId": "req-1"},
             }
+        )
+
+    def test_workflow_submit_sets_read_and_write_cache_options(self):
+        for call_caching in (True, False):
+            with self.subTest(call_caching=call_caching):
+                workflow = Workflow.__new__(Workflow)
+                workflow.name = "wf-name"
+                workflow.workspace_id = "wid"
+                workflow.bucket = "bucket"
+
+                with patch.object(Workflow, "get_cluster", new_callable=PropertyMock) as cluster_mock, \
+                        patch.object(Workflow, "id", new_callable=PropertyMock) as workflow_id_mock, \
+                        patch("bioos.resource.workflows.Config.service") as service_mock, \
+                        patch("bioos.resource.workflows.Submission") as submission_mock:
+                    cluster_mock.return_value = "cluster-id"
+                    workflow_id_mock.return_value = "workflow-id"
+                    service_mock.return_value.create_submission.return_value = {"ID": "submission-id"}
+                    submission_mock.return_value.runs = ["run"]
+
+                    result = workflow.submit(
+                        inputs="{}",
+                        outputs="{}",
+                        submission_desc="desc",
+                        submission_name_suffix="suffix",
+                        call_caching=call_caching,
+                        mount_tos=True,
+                    )
+
+                self.assertEqual(result, ["run"])
+                params = service_mock.return_value.create_submission.call_args.args[0]
+                self.assertEqual(
+                    params["ExposedOptions"],
+                    {
+                        "ReadFromCache": call_caching,
+                        "WriteToCache": call_caching,
+                        "DeleteIntermediateOutputFiles": False,
+                        "MountTOS": True,
+                        "ExecutionRootDir": "s3://bucket",
+                    },
+                )
+
+    def test_service_api_add_submission_sets_write_cache_options(self):
+        service = MagicMock()
+
+        with patch.object(service_api.conf, "workspace_id", return_value="wid"), \
+                patch.object(service_api.conf, "service", return_value=service), \
+                patch("bioos.service.api.get_entity_table", return_value={"ID": "data-model-id"}), \
+                patch("bioos.service.api.get_workflow", return_value={"ID": "workflow-id"}):
+            service_api.add_submission(
+                workflow_name="wf-name",
+                table_name="table",
+                row_ids=["row-id"],
+                cluster_id="cluster-id",
+                inputs={"wf.input": "this.input"},
+                outputs={"wf.output": "this.output"},
+                submission_name_suffix="suffix",
+                submission_desc="desc",
+                call_caching=True,
+            )
+
+        params = service.create_submission.call_args.args[0]
+        self.assertEqual(
+            params["ExposedOptions"],
+            {
+                "ReadFromCache": True,
+                "WriteToCache": True,
+                "DeleteIntermediateOutputFiles": False,
+            },
         )
 
     def test_parse_workflow_url(self):

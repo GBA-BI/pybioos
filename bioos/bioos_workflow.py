@@ -424,7 +424,14 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--call_caching",
         action='store_true',
-        help="Call_caching for the submission run.",
+        default=True,
+        help=argparse.SUPPRESS,
+    )
+    parser.add_argument(
+        "--no_call_caching",
+        dest="call_caching",
+        action='store_false',
+        help="Disable call_caching for the submission run.",
     )
     parser.add_argument('--submission_desc',
                         type=str,

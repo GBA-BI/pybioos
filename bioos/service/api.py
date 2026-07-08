@@ -197,7 +197,9 @@ def add_submission(workflow_name,
         'DataModelRowIDs': row_ids,
         'Inputs': json.dumps(inputs),
         'ExposedOptions': {
-            "ReadFromCache": call_caching
+            "ReadFromCache": call_caching,
+            "WriteToCache": call_caching,
+            "DeleteIntermediateOutputFiles": False,
         },
         'Outputs': json.dumps(outputs)
     }
