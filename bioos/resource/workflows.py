@@ -1213,6 +1213,8 @@ class Workflow(metaclass=SingletonType):
             'Inputs': inputs,
             'ExposedOptions': {
                 "ReadFromCache": call_caching,
+                "WriteToCache": call_caching,
+                "DeleteIntermediateOutputFiles": False,
                 "MountTOS": mount_tos,
                 # TODO this may change in the future
                 "ExecutionRootDir": f"s3://{self.bucket}"
