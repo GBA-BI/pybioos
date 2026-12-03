@@ -4,6 +4,7 @@ from network.auth import BioOSBridgePassportProvider
 from network.config import resolve_repository_endpoint
 from network.resource.data_libraries import DataLibraryResource
 from network.resource.datasets import DataSet, DataSetResource
+from network.resource.digger import DiggerResource, DiggerWorkspace
 from network.resource.drs import DRSResource
 from network.resource.repository import RepositoryResource
 from bioos.utils.common_tools import dict_str
@@ -53,11 +54,22 @@ class NetworkResource:
             passport_provider=self.passport_provider,
         )
 
+    @property
+    def digger(self) -> DiggerResource:
+        return DiggerResource(
+            repository_endpoint=self.repository_endpoint,
+            repository_client=self.repository.client,
+            passport_provider=self.passport_provider,
+        )
+
     def library(self, data_library_id: str):
         return self.repository.library(data_library_id)
 
     def dataset(self, data_set_id: str, data_library_id: Optional[str] = None) -> DataSet:
         return self.repository.dataset(data_set_id, data_library_id=data_library_id)
+
+    def digger_workspace(self, workspace_id: str) -> DiggerWorkspace:
+        return self.digger.workspace(workspace_id)
 
     def drs_object(self, object_id: str):
         return self.drs.object(object_id)

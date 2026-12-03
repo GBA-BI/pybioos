@@ -22,6 +22,7 @@ from network.auth import RepositoryPassportProvider, passport_token_subject
 from network.internal.http import RepositoryRestClient
 from network.resource.data_libraries import DataLibrary, DataLibraryResource
 from network.resource.datasets import DataSet, DataSetResource
+from network.resource.digger import DiggerResource, DiggerWorkspace
 from network.resource.drs import DRSResource
 from network.resource.network import NetworkResource
 from network.resource.repository import RepositoryResource
@@ -1471,6 +1472,152 @@ class TestOpsHelpers(unittest.TestCase):
                 workspace.delete()
 
         service_mock.return_value.delete_workspace.assert_not_called()
+
+    def test_network_resource_digger_reuses_repository_client(self):
+        sentinel = MagicMock()
+        repository = SimpleNamespace(client=sentinel)
+        resource = NetworkResource(
+            repository_endpoint="https://repo.example",
+            passport_provider=MagicMock(),
+        )
+
+        with patch.object(NetworkResource, "repository", new_callable=PropertyMock, return_value=repository):
+            digger = resource.digger
+
+        self.assertIs(digger.repository_client, sentinel)
+
+    def test_digger_resource_list_maps_params_and_returns_dataframe(self):
+        resource = DiggerResource.__new__(DiggerResource)
+        resource.repository_client = MagicMock()
+        resource.repository_client.get.return_value = {"items": [{"id": "ws1", "name": "AlphaFold3"}]}
+
+        result = resource.list(
+            user_id="user-1",
+            order_by="createTime:desc",
+            search_word="alphafold",
+            ids=["ws1"],
+        )
+
+        self.assertEqual(result.to_dict(orient="records"), [{"id": "ws1", "name": "AlphaFold3"}])
+        resource.repository_client.get.assert_called_once_with(
+            "/api/repository/workspace",
+            params={
+                "userID": "user-1",
+                "orderBy": "createTime:desc",
+                "searchWord": "alphafold",
+                "ids": ["ws1"],
+            },
+        )
+
+    def test_digger_resource_list_public_omits_user_filter(self):
+        resource = DiggerResource.__new__(DiggerResource)
+        resource.repository_client = MagicMock()
+        resource.repository_client.get.return_value = {"items": []}
+
+        resource.list(page=1, size=10)
+
+        resource.repository_client.get.assert_called_once_with(
+            "/api/repository/workspace",
+            params={"page": 1, "size": 10},
+        )
+
+    def test_digger_resource_list_defaults_page_when_only_size_given(self):
+        resource = DiggerResource.__new__(DiggerResource)
+        resource.repository_client = MagicMock()
+        resource.repository_client.get.return_value = {"items": []}
+
+        resource.list(size=10)
+
+        resource.repository_client.get.assert_called_once_with(
+            "/api/repository/workspace",
+            params={"page": 1, "size": 10},
+        )
+
+    def test_digger_resource_get_builds_workspace_path(self):
+        resource = DiggerResource.__new__(DiggerResource)
+        resource.repository_client = MagicMock()
+        resource.repository_client.get.return_value = {"id": "ws/1", "name": "ws"}
+
+        result = resource.get("ws/1")
+
+        self.assertEqual(result, {"id": "ws/1", "name": "ws"})
+        resource.repository_client.get.assert_called_once_with("/api/repository/workspace/ws%2F1")
+
+    def test_digger_resource_get_requires_workspace_id(self):
+        resource = DiggerResource.__new__(DiggerResource)
+        resource.repository_client = MagicMock()
+
+        with self.assertRaises(ParameterError):
+            resource.get("")
+
+        resource.repository_client.get.assert_not_called()
+
+    def test_digger_workspace_workflows_maps_params_and_path(self):
+        resource = DiggerResource.__new__(DiggerResource)
+        resource.repository_client = MagicMock()
+        resource.repository_client.get.return_value = {"items": [{"id": "wf1", "name": "pipeline"}]}
+        workspace = DiggerWorkspace.__new__(DiggerWorkspace)
+        workspace.workspace_id = "ws1"
+        workspace.resource = resource
+
+        result = workspace.workflows(search_word="rna", ids=["wf1"], page=1, size=5)
+
+        self.assertEqual(result.to_dict(orient="records"), [{"id": "wf1", "name": "pipeline"}])
+        resource.repository_client.get.assert_called_once_with(
+            "/api/repository/workspace/ws1/workflow",
+            params={"page": 1, "size": 5, "searchWord": "rna", "ids": ["wf1"]},
+        )
+
+    def test_digger_workspace_workflow_versions_and_files_paths(self):
+        resource = DiggerResource.__new__(DiggerResource)
+        resource.repository_client = MagicMock()
+        resource.repository_client.get.return_value = {"items": [{"id": "v1"}]}
+        workspace = DiggerWorkspace.__new__(DiggerWorkspace)
+        workspace.workspace_id = "ws1"
+        workspace.resource = resource
+
+        workspace.workflow_versions("wf1", order_by="createTime:desc")
+
+        resource.repository_client.get.assert_called_with(
+            "/api/repository/workspace/ws1/workflow/wf1/version",
+            params={"orderBy": "createTime:desc"},
+        )
+
+        workspace.workflow_versions("wf1", ids=["v1"])
+
+        resource.repository_client.get.assert_called_with(
+            "/api/repository/workspace/ws1/workflow/wf1/version",
+            params={"ids": ["v1"]},
+        )
+
+        workspace.workflow_files("wf1", "v1", ids=["f1"])
+
+        resource.repository_client.get.assert_called_with(
+            "/api/repository/workspace/ws1/workflow/wf1/version/v1/file",
+            params={"ids": ["f1"]},
+        )
+
+    def test_digger_workspace_workflow_unwraps_payload_and_honors_raw(self):
+        resource = DiggerResource.__new__(DiggerResource)
+        resource.repository_client = MagicMock()
+        payload = {"workflow": {"id": "wf1", "name": "pipeline"}}
+        resource.repository_client.get.return_value = payload
+        workspace = DiggerWorkspace.__new__(DiggerWorkspace)
+        workspace.workspace_id = "ws1"
+        workspace.resource = resource
+
+        self.assertEqual(workspace.workflow("wf1"), {"id": "wf1", "name": "pipeline"})
+        self.assertEqual(workspace.workflow("wf1", raw=True), payload)
+
+    def test_digger_workspace_workflow_files_requires_version_id(self):
+        workspace = DiggerWorkspace.__new__(DiggerWorkspace)
+        workspace.workspace_id = "ws1"
+        workspace.resource = MagicMock()
+
+        with self.assertRaises(ParameterError):
+            workspace.workflow_files("wf1", "")
+
+        workspace.resource.repository_client.get.assert_not_called()
 
 
 if __name__ == "__main__":

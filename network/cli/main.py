@@ -19,6 +19,7 @@ def build_parser() -> argparse.ArgumentParser:
     _add_library_group(subparsers)
     _add_dataset_group(subparsers)
     _add_drs_group(subparsers)
+    _add_digger_group(subparsers)
     return parser
 
 
@@ -274,6 +275,164 @@ def add_drs_download_arguments(parser: argparse.ArgumentParser) -> None:
 
 def add_drs_locate_arguments(parser: argparse.ArgumentParser) -> None:
     add_argument(parser, "drs_path", required=True, help="DRS path to locate in the repository.")
+
+
+def _add_digger_group(subparsers: Any) -> None:
+    digger_parser = subparsers.add_parser("digger", help="Digger workspace commands.")
+    digger_parser.set_defaults(_parser=digger_parser)
+    digger_subparsers = digger_parser.add_subparsers(dest="digger_command")
+
+    list_parser = digger_subparsers.add_parser("list", help="List Digger workspaces. Public by default, use --mine for your own.")
+    add_auth_arguments(list_parser)
+    add_network_arguments(list_parser)
+    add_output_arguments(list_parser)
+    add_argument(list_parser, "page", required=False, type=int, help="Page number.")
+    add_argument(list_parser, "size", required=False, type=int, help="Page size.")
+    add_argument(
+        list_parser,
+        "order_by",
+        required=False,
+        help="Order expression using field:asc or field:desc, e.g. createTime:desc. Supported fields: name/createTime.",
+    )
+    add_argument(list_parser, "search_word", required=False, help="Workspace search word.")
+    add_argument(list_parser, "id", required=False, action="append", help="Workspace ID. Can be repeated.")
+    add_argument(list_parser, "user_id", required=False, help="User ID.")
+    add_bool_argument(list_parser, "mine", default=False, help_text="Use the current Network user as the user ID filter.")
+    list_parser.set_defaults(_parser=list_parser, handler=handle_digger_list)
+
+    get_parser = digger_subparsers.add_parser("get", help="Get one Digger workspace.")
+    add_auth_arguments(get_parser)
+    add_network_arguments(get_parser)
+    add_output_arguments(get_parser)
+    add_argument(get_parser, "workspace_id", required=True, help="Workspace ID.")
+    get_parser.set_defaults(_parser=get_parser, handler=handle_digger_get)
+
+    workflow_parser = digger_subparsers.add_parser("workflow", help="Workflows under one Digger workspace.")
+    workflow_parser.set_defaults(_parser=workflow_parser)
+    workflow_subparsers = workflow_parser.add_subparsers(dest="digger_workflow_command")
+
+    workflow_list_parser = workflow_subparsers.add_parser("list", help="List workflows under a Digger workspace.")
+    add_auth_arguments(workflow_list_parser)
+    add_network_arguments(workflow_list_parser)
+    add_output_arguments(workflow_list_parser)
+    add_argument(workflow_list_parser, "workspace_id", required=True, help="Workspace ID.")
+    add_argument(workflow_list_parser, "page", required=False, type=int, help="Page number.")
+    add_argument(workflow_list_parser, "size", required=False, type=int, help="Page size.")
+    add_argument(
+        workflow_list_parser,
+        "order_by",
+        required=False,
+        help="Order expression using field:asc or field:desc, e.g. createTime:desc. Supported fields: name/createTime.",
+    )
+    add_argument(workflow_list_parser, "search_word", required=False, help="Workflow search word.")
+    add_argument(workflow_list_parser, "id", required=False, action="append", help="Workflow ID. Can be repeated.")
+    workflow_list_parser.set_defaults(_parser=workflow_list_parser, handler=handle_digger_workflow_list)
+
+    workflow_get_parser = workflow_subparsers.add_parser("get", help="Get one workflow under a Digger workspace.")
+    add_auth_arguments(workflow_get_parser)
+    add_network_arguments(workflow_get_parser)
+    add_output_arguments(workflow_get_parser)
+    add_argument(workflow_get_parser, "workspace_id", required=True, help="Workspace ID.")
+    add_argument(workflow_get_parser, "workflow_id", required=True, help="Workflow ID.")
+    workflow_get_parser.set_defaults(_parser=workflow_get_parser, handler=handle_digger_workflow_get)
+
+    workflow_versions_parser = workflow_subparsers.add_parser(
+        "versions", help="List versions of a workflow under a Digger workspace."
+    )
+    add_auth_arguments(workflow_versions_parser)
+    add_network_arguments(workflow_versions_parser)
+    add_output_arguments(workflow_versions_parser)
+    add_argument(workflow_versions_parser, "workspace_id", required=True, help="Workspace ID.")
+    add_argument(workflow_versions_parser, "workflow_id", required=True, help="Workflow ID.")
+    add_argument(workflow_versions_parser, "page", required=False, type=int, help="Page number.")
+    add_argument(workflow_versions_parser, "size", required=False, type=int, help="Page size.")
+    add_argument(
+        workflow_versions_parser,
+        "order_by",
+        required=False,
+        help="Order expression using field:asc or field:desc, e.g. createdTime:desc. Supported field: createdTime.",
+    )
+    add_argument(workflow_versions_parser, "id", required=False, action="append", help="Version ID. Can be repeated.")
+    workflow_versions_parser.set_defaults(_parser=workflow_versions_parser, handler=handle_digger_workflow_versions)
+
+    workflow_files_parser = workflow_subparsers.add_parser(
+        "files", help="List WDL files of a workflow version under a Digger workspace."
+    )
+    add_auth_arguments(workflow_files_parser)
+    add_network_arguments(workflow_files_parser)
+    add_output_arguments(workflow_files_parser)
+    add_argument(workflow_files_parser, "workspace_id", required=True, help="Workspace ID.")
+    add_argument(workflow_files_parser, "workflow_id", required=True, help="Workflow ID.")
+    add_argument(workflow_files_parser, "version_id", required=True, help="Workflow version ID.")
+    add_argument(workflow_files_parser, "page", required=False, type=int, help="Page number.")
+    add_argument(workflow_files_parser, "size", required=False, type=int, help="Page size.")
+    add_argument(workflow_files_parser, "id", required=False, action="append", help="File ID. Can be repeated.")
+    workflow_files_parser.set_defaults(_parser=workflow_files_parser, handler=handle_digger_workflow_files)
+
+
+def handle_digger_list(args: argparse.Namespace):
+    _login_with_args(args)
+    workspaces = network.digger(repository_endpoint=args.repository_endpoint).list(
+        page=args.page,
+        size=args.size,
+        order_by=args.order_by,
+        search_word=args.search_word,
+        ids=args.id,
+        user_id=_dataset_user_id(args),
+    )
+    return records(workspaces)
+
+
+def handle_digger_get(args: argparse.Namespace):
+    _login_with_args(args)
+    return network.digger(repository_endpoint=args.repository_endpoint).get(args.workspace_id)
+
+
+def handle_digger_workflow_list(args: argparse.Namespace):
+    _login_with_args(args)
+    workflows = network.digger(repository_endpoint=args.repository_endpoint).workflows(
+        args.workspace_id,
+        page=args.page,
+        size=args.size,
+        order_by=args.order_by,
+        search_word=args.search_word,
+        ids=args.id,
+    )
+    return records(workflows)
+
+
+def handle_digger_workflow_get(args: argparse.Namespace):
+    _login_with_args(args)
+    return network.digger(repository_endpoint=args.repository_endpoint).workflow(
+        args.workspace_id,
+        args.workflow_id,
+    )
+
+
+def handle_digger_workflow_versions(args: argparse.Namespace):
+    _login_with_args(args)
+    versions = network.digger(repository_endpoint=args.repository_endpoint).workflow_versions(
+        args.workspace_id,
+        args.workflow_id,
+        page=args.page,
+        size=args.size,
+        order_by=args.order_by,
+        ids=args.id,
+    )
+    return records(versions)
+
+
+def handle_digger_workflow_files(args: argparse.Namespace):
+    _login_with_args(args)
+    files = network.digger(repository_endpoint=args.repository_endpoint).workflow_files(
+        args.workspace_id,
+        args.workflow_id,
+        args.version_id,
+        page=args.page,
+        size=args.size,
+        ids=args.id,
+    )
+    return records(files)
 
 
 def handle_library_list(args: argparse.Namespace):

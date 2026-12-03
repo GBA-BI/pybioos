@@ -54,12 +54,12 @@ def add_auth_arguments(parser: argparse.ArgumentParser) -> None:
     )
 
 
-def add_output_arguments(parser: argparse.ArgumentParser) -> None:
+def add_output_arguments(parser: argparse.ArgumentParser, default: str = "json") -> None:
     parser.add_argument(
         "--output",
         choices=("json", "text"),
-        default="json",
-        help="Output format. Defaults to json.",
+        default=default,
+        help=f"Output format. Defaults to {default}.",
     )
     parser.add_argument(
         "--pretty",
