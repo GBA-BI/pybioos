@@ -6,6 +6,7 @@ import re
 import sys
 import time
 from typing import Any, Dict
+from urllib.parse import urlsplit
 
 import pandas as pd
 
@@ -347,9 +348,34 @@ class Bioos_workflow:
         return self.params_submit
 
     def postprocess(self, download=False, download_dir="."):
-        prefix = f"analysis/{self.submission_id}/"
-        listing = self.ws.files.list(prefix=prefix, recursive=True)
-        files = listing["key"].tolist() if not listing.empty else []
+        file_resource = self.ws.files
+        response = Config.service().list_submissions({
+            "WorkspaceID": self.workspace_id,
+            "Filter": {"IDs": [self.submission_id]},
+        })
+        submission = next(
+            (item for item in (response.get("Items") or []) if item.get("ID") == self.submission_id),
+            {},
+        )
+        execution_dir = submission.get("FinalExecutionDir")
+        if execution_dir:
+            directory = urlsplit(execution_dir)
+            if (directory.scheme or directory.netloc) and (
+                directory.scheme != "s3" or directory.netloc != file_resource.bucket
+            ):
+                raise RuntimeError("FinalExecutionDir must reference the workspace's S3 bucket.")
+            prefix = directory.path.strip("/")
+            if not prefix:
+                raise RuntimeError("FinalExecutionDir does not identify a submission directory.")
+            listing = file_resource.list(prefix=f"{prefix}/", recursive=True)
+            files = [key for key in listing.get("key", []) if not key.endswith("/")]
+        else:
+            listing = file_resource.list(recursive=True)
+            files = [
+                key for key in listing.get("key", [])
+                if not key.endswith("/") and self.submission_id in key.split("/")[:-1]
+            ]
+
         if not files:
             self.logger.info("No files found for submission %s.", self.submission_id)
             return
@@ -359,7 +385,7 @@ class Bioos_workflow:
 
         if download:
             os.makedirs(download_dir, exist_ok=True)
-            if not self.ws.files.download(files, download_dir, flatten=False):
+            if not file_resource.download(files, download_dir, flatten=False):
                 raise RuntimeError(f"Could not download all submission files to {download_dir}.")
             self.logger.info("Download finish.")
 

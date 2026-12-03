@@ -236,26 +236,94 @@ class TestWorkflowDownloads(unittest.TestCase):
     def setUp(self):
         self.workflow = object.__new__(bioos_workflow.Bioos_workflow)
         self.workflow.submission_id = "submission"
+        self.workflow.workspace_id = "workspace"
         self.workflow.logger = Mock()
-        self.files = Mock()
+        self.files = Mock(bucket="workspace-bucket")
         self.workflow.ws = Mock(files=self.files)
+        service_patch = patch.object(Config, "service")
+        service = service_patch.start().return_value
+        self.addCleanup(service_patch.stop)
+        self.list_submissions = service.list_submissions
+        self.list_submissions.return_value = {
+            "Items": [{
+                "ID": "submission",
+                "FinalExecutionDir": "s3://workspace-bucket/custom-runs/submission",
+            }],
+        }
 
     def test_download_recursively_lists_the_submission_prefix(self):
-        key = "analysis/submission/workflow/task/execution/results.tsv"
-        self.files.list.return_value = pd.DataFrame({"key": [key]})
+        key = "custom-runs/submission/workflow/task/execution/results.tsv"
+        self.files.list.return_value = pd.DataFrame({"key": ["custom-runs/submission/", key]})
         self.files.download.return_value = True
         with tempfile.TemporaryDirectory() as target:
             self.workflow.postprocess(download=True, download_dir=target)
-        self.files.list.assert_called_once_with(prefix="analysis/submission/", recursive=True)
+        self.list_submissions.assert_called_once_with({
+            "WorkspaceID": "workspace", "Filter": {"IDs": ["submission"]},
+        })
+        self.files.list.assert_called_once_with(prefix="custom-runs/submission/", recursive=True)
         self.files.download.assert_called_once_with([key], target, flatten=False)
 
+    def test_missing_execution_dir_matches_only_exact_submission_directory(self):
+        wanted = "older-layout/submission/results.tsv"
+        self.files.list.return_value = pd.DataFrame({"key": [
+            wanted,
+            "older-layout/submission-copy/results.tsv",
+            "older-layout/other/submission",
+            "older-layout/submission/",
+        ]})
+        self.files.download.return_value = True
+        for response in (
+            {"Items": [{"ID": "submission"}]},
+            {"Items": [{"ID": "submission", "FinalExecutionDir": None}]},
+            {"Items": [{"ID": "other", "FinalExecutionDir": "s3://workspace-bucket/other"}]},
+            {"Items": []},
+            {"Items": None},
+            {},
+        ):
+            with self.subTest(response=response), tempfile.TemporaryDirectory() as target:
+                self.list_submissions.return_value = response
+                self.files.reset_mock()
+                self.workflow.postprocess(download=True, download_dir=target)
+                self.files.list.assert_called_once_with(recursive=True)
+                self.files.download.assert_called_once_with([wanted], target, flatten=False)
+
+    def test_relative_execution_directory_lists_files_without_downloading(self):
+        self.list_submissions.return_value = {
+            "Items": [{"ID": "submission", "FinalExecutionDir": "/nested/custom-layout/"}],
+        }
+        self.files.list.return_value = pd.DataFrame({"key": ["nested/custom-layout/results.tsv"]})
+        self.workflow.postprocess()
+        self.files.list.assert_called_once_with(prefix="nested/custom-layout/", recursive=True)
+        self.files.download.assert_not_called()
+
+    def test_invalid_execution_directory_prevents_download(self):
+        for directory, error in (
+            ("s3://other-bucket/custom-runs/submission", "workspace's S3 bucket"),
+            ("s3://workspace-bucket/", "does not identify a submission directory"),
+        ):
+            with self.subTest(directory=directory):
+                self.list_submissions.return_value = {
+                    "Items": [{"ID": "submission", "FinalExecutionDir": directory}],
+                }
+                with self.assertRaisesRegex(RuntimeError, error):
+                    self.workflow.postprocess(download=True)
+        self.files.list.assert_not_called()
+        self.files.download.assert_not_called()
+
     def test_empty_listing_does_not_attempt_a_download(self):
-        self.files.list.return_value = pd.DataFrame()
+        self.files.list.return_value = pd.DataFrame({"key": ["custom-runs/submission/"]})
         self.workflow.postprocess(download=True)
         self.files.download.assert_not_called()
 
+    def test_submission_lookup_error_does_not_scan_workspace(self):
+        self.list_submissions.side_effect = PermissionError("ListSubmissions denied")
+        with self.assertRaisesRegex(PermissionError, "ListSubmissions denied"):
+            self.workflow.postprocess(download=True)
+        self.files.list.assert_not_called()
+        self.files.download.assert_not_called()
+
     def test_partial_download_is_reported_as_an_error(self):
-        self.files.list.return_value = pd.DataFrame({"key": ["analysis/submission/results.tsv"]})
+        self.files.list.return_value = pd.DataFrame({"key": ["custom-runs/submission/results.tsv"]})
         self.files.download.return_value = False
         with tempfile.TemporaryDirectory() as target:
             with self.assertRaisesRegex(RuntimeError, "Could not download all submission files"):
