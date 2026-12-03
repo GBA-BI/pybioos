@@ -1143,6 +1143,7 @@ class TestCliRootAndAuth(unittest.TestCase):
         )
         fake_run = SimpleNamespace(id="run1", submission="sub1", status="Submitted")
         fake_bw = MagicMock()
+        fake_bw.submission_id = "sub1"
         fake_bw.runs = [fake_run]
         with patch("bioos.bioos_workflow.login_to_bioos") as login_mock, \
                 patch("bioos.bioos_workflow.Bioos_workflow", return_value=fake_bw):
@@ -1594,7 +1595,7 @@ class TestCliRootAndAuth(unittest.TestCase):
         )
         with patch("bioos.bw_status_check.login_to_bioos") as login_mock, \
                 patch("bioos.bw_status_check.resolve_workspace", return_value=("wid", {})), \
-                patch("bioos.bw_status_check.Config.service") as service_mock:
+                patch("bioos.resource.workflows.Config.service") as service_mock:
             service_mock.return_value.list_runs.return_value = {
                 "Items": [{"ID": "run1", "Status": "Succeeded", "Message": "", "Outputs": "{}"}]
             }
@@ -1991,6 +1992,98 @@ class TestNetworkCliRoot(unittest.TestCase):
 
         self.assertEqual(exit_code, 0)
         network_factory.return_value.drs_locate.assert_called_once_with("drs://drs.example/object-1")
+
+    def test_network_digger_list_dispatches_to_network_sdk(self):
+        fake_df = MagicMock()
+        fake_df.to_dict.return_value = [{"id": "ws1"}]
+
+        with patch("network.cli.main._login_with_args"), \
+                patch("network.cli.main.network.digger") as digger_mock:
+            digger_mock.return_value.list.return_value = fake_df
+            exit_code = network_cli.main(
+                ["digger", "list", "--search-word", "alphafold", "--repository-endpoint", "https://repo", "--output", "json"]
+            )
+
+        self.assertEqual(exit_code, 0)
+        digger_mock.assert_called_once_with(repository_endpoint="https://repo")
+        digger_mock.return_value.list.assert_called_once_with(
+            page=None,
+            size=None,
+            order_by=None,
+            search_word="alphafold",
+            ids=None,
+            user_id=None,
+        )
+
+    def test_network_digger_list_mine_uses_current_network_user(self):
+        fake_df = MagicMock()
+        fake_df.to_dict.return_value = [{"id": "ws1"}]
+
+        with patch("network.cli.main._login_with_args"), \
+                patch("network.cli.main.network.current_user_id", return_value="user-1"), \
+                patch("network.cli.main.network.digger") as digger_mock:
+            digger_mock.return_value.list.return_value = fake_df
+            exit_code = network_cli.main(["digger", "list", "--mine", "--output", "json"])
+
+        self.assertEqual(exit_code, 0)
+        digger_mock.return_value.list.assert_called_once_with(
+            page=None,
+            size=None,
+            order_by=None,
+            search_word=None,
+            ids=None,
+            user_id="user-1",
+        )
+
+    def test_network_digger_list_mine_and_user_id_conflict(self):
+        with patch("network.cli.main._login_with_args"):
+            exit_code = network_cli.main(
+                ["digger", "list", "--mine", "--user-id", "user-2", "--output", "json"]
+            )
+
+        self.assertEqual(exit_code, 1)
+
+    def test_network_digger_get_dispatches_to_network_sdk(self):
+        with patch("network.cli.main._login_with_args"), \
+                patch("network.cli.main.network.digger") as digger_mock:
+            digger_mock.return_value.get.return_value = {"id": "ws1"}
+            exit_code = network_cli.main(["digger", "get", "--workspace-id", "ws1", "--output", "json"])
+
+        self.assertEqual(exit_code, 0)
+        digger_mock.return_value.get.assert_called_once_with("ws1")
+
+    def test_network_digger_workflow_files_dispatches_to_network_sdk(self):
+        fake_df = MagicMock()
+        fake_df.to_dict.return_value = [{"id": "f1", "path": "main.wdl"}]
+
+        with patch("network.cli.main._login_with_args"), \
+                patch("network.cli.main.network.digger") as digger_mock:
+            digger_mock.return_value.workflow_files.return_value = fake_df
+            exit_code = network_cli.main(
+                [
+                    "digger",
+                    "workflow",
+                    "files",
+                    "--workspace-id",
+                    "ws1",
+                    "--workflow-id",
+                    "wf1",
+                    "--version-id",
+                    "v1",
+                    "--output",
+                    "json",
+                ]
+            )
+
+        self.assertEqual(exit_code, 0)
+        digger_mock.return_value.workflow_files.assert_called_once_with(
+            "ws1",
+            "wf1",
+            "v1",
+            page=None,
+            size=None,
+            ids=None,
+        )
 
     def test_network_dataset_group_does_not_expose_drs_subcommand(self):
         parser = network_cli.build_parser()

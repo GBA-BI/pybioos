@@ -70,6 +70,14 @@ def dataset(data_set_id: str, data_library_id: Optional[str] = None, repository_
     return network(repository_endpoint=repository_endpoint).dataset(data_set_id, data_library_id=data_library_id)
 
 
+def digger(repository_endpoint: Optional[str] = None):
+    return network(repository_endpoint=repository_endpoint).digger
+
+
+def digger_workspace(workspace_id: str, repository_endpoint: Optional[str] = None):
+    return network(repository_endpoint=repository_endpoint).digger_workspace(workspace_id)
+
+
 def drs_object(object_id: str):
     return network().drs_object(object_id)
 

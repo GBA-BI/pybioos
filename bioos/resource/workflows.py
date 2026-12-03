@@ -300,17 +300,18 @@ class Run(metaclass=SingletonType):  # 单例模式，why
     def sync(self):
         """Synchronizes with the remote end
         """
-        resp = Config.service().list_runs({
+        response = Config.service().list_runs({
             "SubmissionID": self.submission,
             "WorkspaceID": self.workspace_id,
             "Filter": {
                 "IDs": [self.id]
             },
         })
+        items = response.get("Items") or []
         # not found runs
-        if len(resp.get("Items")) != 1:
+        if len(items) != 1:
             return
-        item = resp.get("Items")[0]
+        item = items[0]
         self._status = item.get("Status")
         self.start_time = item.get("StartTime")
         self.inputs = item.get("Inputs")
@@ -383,7 +384,7 @@ class Submission(metaclass=SingletonType):  # 与run class行为相同
             "WorkspaceID": self.workspace_id,
             "SubmissionID": self.id,
             'PageSize': 0
-        }).get("Items")
+        }).get("Items") or []
         self.runs = [
             Run(self.workspace_id, run.get("ID"), self.id) for run in runs
         ]
@@ -417,40 +418,40 @@ class Submission(metaclass=SingletonType):  # 与run class行为相同
     def sync(self):
         """Synchronizes with the remote end
         """
-        resp = Config.service().list_submissions({
+        response = Config.service().list_submissions({
             "WorkspaceID": self.workspace_id,
             "Filter": {
                 "IDs": [self.id]
             },
             # "ID": self.id,
         })
+        items = response.get("Items") or []
         # not found submission
-        if len(resp.get("Items")) != 1:
+        if len(items) != 1:
             return
-        item = resp.get("Items")[0]
+        item = items[0]
 
         # list data entity rows by call list runs
         runs = Config.service().list_runs({
             'WorkspaceID': self.workspace_id,
             "SubmissionID": self.id,
-        }).get("Items")
+        }).get("Items") or []
         data_entity_row_ids = set()
         for run in runs:
-            if run.get("DataEntityRowID") != "":
-                data_entity_row_ids.add(run.get("DataEntityRowID"))
+            if row_id := run.get("DataEntityRowID"):
+                data_entity_row_ids.add(row_id)
         self.data_model_rows = list(data_entity_row_ids)
         # get data model name by call list data models
-        models = Config.service().list_data_models({
-            'WorkspaceID':
-            self.workspace_id,
-        }).get("Items")
-        if "DataModelID" in item.keys():
+        if item.get("DataModelID"):
+            models = Config.service().list_data_models({
+                "WorkspaceID": self.workspace_id,
+            }).get("Items") or []
             for model in models:
                 if model["ID"] == item["DataModelID"]:
                     self.data_model = model.get("Name")
                     break
 
-        self.call_cache = item.get("ExposedOptions").get("ReadFromCache")
+        self.call_cache = (item.get("ExposedOptions") or {}).get("ReadFromCache", False)
         self.outputs = item.get("Outputs")
         self.inputs = item.get("Inputs")
         self.owner = item.get("OwnerName")
@@ -1195,6 +1196,28 @@ class Workflow(metaclass=SingletonType):
         :rtype: List[Run]
         """
 
+        submission_id = self.create_submission(
+            inputs=inputs,
+            outputs=outputs,
+            submission_desc=submission_desc,
+            call_caching=call_caching,
+            submission_name_suffix=submission_name_suffix,
+            row_ids=row_ids,
+            data_model_name=data_model_name,
+            mount_tos=mount_tos,
+        )
+        return Submission(self.workspace_id, submission_id).runs
+
+    def create_submission(self,
+                          inputs: str,
+                          outputs: str,
+                          submission_desc: str,
+                          call_caching: bool,
+                          submission_name_suffix: str = "",
+                          row_ids: Optional[List[str]] = None,
+                          data_model_name: str = "",
+                          mount_tos: bool = False) -> str:
+        """Create a submission and return its ID from the create response."""
         if not inputs and not is_json(inputs):
             raise ParameterError('inputs')
         if not outputs and not is_json(outputs):
@@ -1232,5 +1255,6 @@ class Workflow(metaclass=SingletonType):
             params['DataModelRowIDs'] = row_ids
 
         submission_id = Config.service().create_submission(params).get("ID")
-
-        return Submission(self.workspace_id, submission_id).runs
+        if not isinstance(submission_id, str) or not submission_id.strip():
+            raise RuntimeError("CreateSubmission returned no submission ID. Verify the submission before retrying.")
+        return submission_id

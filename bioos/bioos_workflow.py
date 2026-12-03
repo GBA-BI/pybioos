@@ -10,10 +10,11 @@ from typing import Any, Dict
 import pandas as pd
 
 from bioos import bioos
-from bioos.config import DEFAULT_ENDPOINT
+from bioos.config import Config, DEFAULT_ENDPOINT
 from bioos.errors import NotFoundError, ParameterError
 from bioos.ops.auth import login_to_bioos
 from bioos.ops.workspace_files import _upload_local_files_with_workspace
+from bioos.resource.workflows import Run
 
 
 def uniquify_columns(cols: list[str]) -> list[str]:
@@ -346,47 +347,75 @@ class Bioos_workflow:
         return self.params_submit
 
     def postprocess(self, download=False, download_dir="."):
-        # 假设全部执行完毕
-        #  对运行完成的目录进行下载
-        # 证实bioos包只能对文件的list进行下载，不支持文件夹
-        # ws.files.list方法不能指定起始路径，需要改进
-        # 需要有一个地方执行定时任务，对run的status进行查询，并记录状态，对每次新完成的run进行后处理
-        files = []
-        for file in self.ws.files.list().key:
-            for run in self.runs:
-                if run.submission in file:
-                    print(file)
+        prefix = f"analysis/{self.submission_id}/"
+        listing = self.ws.files.list(prefix=prefix, recursive=True)
+        files = listing["key"].tolist() if not listing.empty else []
+        if not files:
+            self.logger.info("No files found for submission %s.", self.submission_id)
+            return
 
-                    files.append(file)
+        for file in files:
+            self.logger.info("%s", file)
 
-        if download and files:
+        if download:
             os.makedirs(download_dir, exist_ok=True)
-            try:
-                self.ws.files.download(files, download_dir, flatten=False)
-            except Exception as e:
-                print(f'Some file can not download. \n {e}')
-
+            if not self.ws.files.download(files, download_dir, flatten=False):
+                raise RuntimeError(f"Could not download all submission files to {download_dir}.")
             self.logger.info("Download finish.")
 
     def submit_workflow_bioosapi(self):
         """Submit workflow using Bio-OS API"""
-        self.runs = self.wf.submit(**self.params_submit)
-        submission_id = self.runs[0].submission
-        run_id = self.runs[0].id
-        self.logger.info(
-            f"Submit workflow run successfully. Submission ID: {submission_id}, Run ID: {run_id}"
-        )
+        self.submission_id = self.wf.create_submission(**self.params_submit)
+        self.runs = []
+        self.logger.info("Workflow submitted. Submission ID: %s", self.submission_id)
+        try:
+            self.monitor_workflow()
+        except Exception as exc:
+            self.logger.warning("Could not list runs for submission %s: %s", self.submission_id, exc)
         return self.runs
 
     def monitor_workflow(self):
-        # wf是否有对应的查询方法
-        runs = []
-        for run in self.runs:
+        result = Run.list_runs(
+            workspace_id=self.workspace_id,
+            submission_id=self.submission_id,
+            page_size=0,
+        )
+        runs = [
+            Run(self.workspace_id, item["ID"], self.submission_id)
+            for item in (result.get("Items") or [])
+        ]
+        for run in runs:
             run.sync()
-            runs.append(run)
-
         self.runs = runs
         return self.runs
+
+    def wait_for_runs(self, interval):
+        row_ids = self.params_submit.get("row_ids") if self.params_submit.get("data_model_name") else None
+        expected_runs = len(set(row_ids)) if row_ids else 1
+        while True:
+            if len(self.runs) >= expected_runs and all(
+                run.status in ("Succeeded", "Failed") for run in self.runs
+            ):
+                return
+            if len(self.runs) < expected_runs:
+                result = Config.service().list_submissions({
+                    "WorkspaceID": self.workspace_id,
+                    "Filter": {"IDs": [self.submission_id]},
+                })
+                items = result.get("Items") or []
+                if len(items) == 1 and items[0].get("Status") in ("Succeeded", "Failed"):
+                    self.monitor_workflow()
+                    if len(self.runs) < expected_runs:
+                        if not row_ids:
+                            return
+                        raise RuntimeError(
+                            f"Submission reached {items[0]['Status']}, but only "
+                            f"{len(self.runs)} of {expected_runs} expected runs are visible."
+                        )
+                    continue
+            self.logger.info("Monitoring submission %s.", self.submission_id)
+            time.sleep(interval)
+            self.monitor_workflow()
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -482,38 +511,30 @@ def handle(args) -> str:
                    mount_tos=args.mount_tos)
     bw.submit_workflow_bioosapi()
 
-    def all_runs_done() -> bool:
-        statuses = []
-        for run in bw.runs:
-            statuses.append(True if run.status in ("Succeeded", "Failed") else False)
-        return all(statuses)
-
     if args.monitor or args.download_results:
-        while not all_runs_done():
-            bw.logger.info("Monitoring submission run.")
-            print(bw.runs)
-            time.sleep(args.monitor_interval)
-            bw.monitor_workflow()
+        try:
+            bw.wait_for_runs(args.monitor_interval)
+            for run in bw.runs:
+                bw.logger.info("Run %s finished with status %s.", run.id, run.status)
+            if bw.runs:
+                time.sleep(60)
+                bw.postprocess(download=args.download_results, download_dir=args.download_dir)
+            else:
+                bw.logger.warning("Submission %s finished without visible runs.", bw.submission_id)
+        except Exception as exc:
+            raise RuntimeError(
+                f"Workflow was submitted. Submission ID: {bw.submission_id}. "
+                f"Monitoring or result processing failed: {exc}"
+            ) from exc
 
-        time.sleep(60)
-        bw.logger.info("Submission finished. Print final status for runs.")
-        print(bw.runs)
-
-        bw.logger.info("Start to postprocess.")
-        bw.postprocess(download=args.download_results,
-                       download_dir=args.download_dir)
-        bw.logger.info("Postprocess finished.")
-
-    first_run = bw.runs[0] if bw.runs else None
-    if first_run is None:
-        return f"Workflow '{args.workflow_name}' submitted."
-
-    run_ids = ", ".join(str(getattr(run, "id", "N/A")) for run in bw.runs)
-    return (
+    message = (
         f"Workflow '{args.workflow_name}' submitted successfully. "
-        f"Submission ID: {getattr(first_run, 'submission', 'N/A')}. "
-        f"Run IDs: {run_ids}."
+        f"Submission ID: {bw.submission_id}."
     )
+    if bw.runs:
+        run_ids = ", ".join(run.id for run in bw.runs)
+        message += f" Run IDs: {run_ids}."
+    return message
 
 
 def bioos_workflow():

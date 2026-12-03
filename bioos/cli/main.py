@@ -405,11 +405,13 @@ def _add_workflow_group(subparsers: Any) -> None:
 
     run_status_parser = workflow_subparsers.add_parser("run-status", help="Check workflow run status.")
     add_auth_arguments(run_status_parser)
-    add_output_arguments(run_status_parser)
+    add_output_arguments(run_status_parser, default="text")
     add_argument(run_status_parser, "workspace_name", required=True, help="Workspace name.")
     add_argument(run_status_parser, "submission_id", required=True, help="Submission ID.")
     add_argument(run_status_parser, "page_size", required=False, type=int, default=0, help="Page size.")
-    run_status_parser.set_defaults(_parser=run_status_parser, output="text")
+    add_argument(run_status_parser, "page_number", required=False, type=int, help="Page number.")
+    add_argument(run_status_parser, "run_id", required=False, action="append", help="Run ID. Can be repeated.")
+    run_status_parser.set_defaults(_parser=run_status_parser)
     run_status_parser.set_defaults(handler=bw_status_check.handle)
 
     submit_parser = workflow_subparsers.add_parser("submit", help="Submit a Bio-OS workflow run.")
